@@ -1,5 +1,5 @@
 Name:           systemd-pilot
-Version:        4.2.1
+Version:        4.2.2
 Release:        1%{?dist}
 Summary:        Manage systemd services locally and over SSH
 
@@ -60,6 +60,9 @@ appstreamcli validate --no-net %{buildroot}%{_metainfodir}/io.github.mfat.system
 %{_datadir}/icons/hicolor/symbolic/apps/io.github.mfat.systemdpilot-symbolic.svg
 
 %changelog
+* Sun Dec 13 2026 mFat <newmfat@gmail.com> - 4.2.2-1
+- Keep the journal responsive while showing new entries live
+
 * Sun Oct 11 2026 mFat <newmfat@gmail.com> - 4.2.1-1
 - Open the journal in about a second in the AppImage, instead of up to eight
 

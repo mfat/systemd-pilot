@@ -1,3 +1,11 @@
+systemd-pilot (4.2.2) unstable; urgency=medium
+
+  * Keep the journal responsive while showing new entries live: it no
+    longer reloads the whole range on every new entry, and selecting an
+    entry shows its details at once.
+
+ -- mFat <newmfat@gmail.com>  Sun, 13 Dec 2026 22:30:00 +0330
+
 systemd-pilot (4.2.1) unstable; urgency=medium
 
   * Open the journal in about a second in the AppImage, instead of up to
