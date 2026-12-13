@@ -49,9 +49,33 @@ class Preset:
     command: str  # roughly equivalent journalctl matches
 
 
+# Searched messages kept per pattern, so a journal shown again, or with new entries
+# on top, costs only its new messages: a search takes ~20 µs, too slow for thousands.
+_SEEN_LIMIT = 50_000
+
+
 def _any(pattern: str) -> Callable[[str], bool]:
     regex = re.compile(pattern, re.IGNORECASE)
-    return lambda text: regex.search(text) is not None
+    seen: dict[str, bool] = {}
+
+    def search(text: str) -> bool:
+        found = seen.get(text)
+        if found is None:
+            if len(seen) >= _SEEN_LIMIT:
+                seen.clear()
+            found = seen[text] = regex.search(text) is not None
+        return found
+
+    return search
+
+
+def warm(entries: list[LogEntry]) -> None:
+    """Run every search on ``entries`` now, in a worker thread, so the UI's scan is quick."""
+    for entry in entries:
+        if not _classify(entry) and entry.priority == WARNING_PRIORITY:
+            _shape(entry.message)
+        for preset in PRESETS:
+            preset.matches(entry, "")
 
 
 def _unit_is(entry: LogEntry, *names: str) -> bool:
@@ -198,6 +222,19 @@ _UNIT_FAILED_RE = re.compile(r"^(\S+\.(?:" + "|".join(UNIT_TYPES) + r")): Failed
 # Numbers that change between otherwise identical messages: PIDs, durations, addresses.
 _NUMBERS_RE = re.compile(r"0x[0-9a-f]+|\d+", re.IGNORECASE)
 
+_shapes: dict[str, str] = {}
+
+
+def _shape(message: str) -> str:
+    """``message`` without the numbers that change between repeats of it."""
+    shape = _shapes.get(message)
+    if shape is None:
+        if len(_shapes) >= _SEEN_LIMIT:
+            _shapes.clear()
+        shape = _shapes[message] = _NUMBERS_RE.sub("#", message)
+    return shape
+
+
 # Warnings seen this often from one source, with the same text, are flagged.
 REPEATED_WARNINGS = 3
 
@@ -270,7 +307,7 @@ def find_issues(entries: list[LogEntry]) -> tuple[list[Issue], dict[int, Issue]]
         if found:
             add(index, *found)
         elif entry.priority == 4:
-            key = (_source(entry), _NUMBERS_RE.sub("#", entry.message))
+            key = (_source(entry), _shape(entry.message))
             warnings.setdefault(key, []).append(index)
 
     for (source, _text), indexes in warnings.items():

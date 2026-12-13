@@ -18,6 +18,7 @@ from ..core.journal import (
     matches_query,
     oldest_time,
     until_before,
+    warm,
 )
 from ..core.manager import ACCESS_MISSING, ACCESS_PENDING, SystemdManager
 from ..core.models import LogEntry, LogResult, Scope, short_unit_name
@@ -313,10 +314,13 @@ class JournalView(Gtk.Box):
         self._jump_to_timeline = False  # a filter was chosen: bring its entries into view
         self._custom: tuple[datetime, datetime | None] | None = None  # the custom range: start, and end or now
         self._limit = LOCAL_LIMIT  # newest entries fetched by the last load
+        self._added = 0  # entries put on top by following since the last load
         self._cursor = ""  # following: new entries are those after this one
         self._follow_source = 0
         self._polling = False  # a fetch of new entries is under way
         self._timeline: Gtk.ListBox | None = None  # the timeline's list, while it shows entries
+        self._cards: Gtk.Widget | None = None  # the problems, or that there are none, over the timeline
+        self._problems: Gtk.ListBox | None = None  # the problems' list, while it shows some
         self.selected: Issue | LogEntry | None = None  # shown in the details column
         # Cached filter work: recomputed when the entry set, query or preset changes.
         self._analysis_key: tuple | None = None
@@ -496,6 +500,7 @@ class JournalView(Gtk.Box):
                     older_from, capped = cutoff, len(older.entries) >= limit
             # Hidden entries: say why, and whether the user can do something about it.
             access = manager.journal_access() if result.warning else ""
+            warm(result.entries)  # here, not when the page scans them
             # Following starts after the newest entry; with none in range, after the newest of all.
             cursor = next((e.cursor for e in result.entries if e.cursor), "")
             if not cursor and not until:
@@ -512,6 +517,7 @@ class JournalView(Gtk.Box):
             self.loaded = True
             self._stale = False
             self._shown = PAGE
+            self._added = 0
             self._analysis_key = None
             self._refresh(ui=ui)
 
@@ -590,11 +596,12 @@ class JournalView(Gtk.Box):
             self.selected = item
             self.emit("selected", item)
 
-    def _on_row_selected(self, listbox, row, other: Gtk.ListBox):
+    def _on_row_selected(self, listbox, row):
         # One selection across the problems and the timeline.
         if row is None:
             return
-        if other is not None:
+        other = self._timeline if listbox is self._problems else self._problems
+        if other is not None and other is not listbox:
             other.unselect_all()
         self._select(getattr(row, "issue", None) or getattr(row, "entry", None))
 
@@ -675,17 +682,20 @@ class JournalView(Gtk.Box):
         self._update_banner()
         flt = self._state("filter")
         preset = PRESETS_BY_ID.get(self._state("preset"))
-        shown = [(i, e) for i, e in enumerate(self._ranged) if self._shows(i, e)]
+        shows = self._shows()
+        shown = [(i, e) for i, e in enumerate(self._ranged) if shows(i, e)]
         self._render_simple(shown, self._flagged, flt, PRESET_TEXT[preset.id][0] if preset else "")
         self._needs_render = False
         self.emit("changed")
 
-    def _shows(self, index: int, entry: LogEntry) -> bool:
-        """Whether the timeline lists ``entry``, the ``index``-th of the entries in range."""
+    def _shows(self) -> Callable[[int, LogEntry], bool]:
+        """Whether the timeline lists an entry, given its index in the entries in range and itself."""
         preset = PRESETS_BY_ID.get(self._state("preset"))
         if preset:
-            return preset.matches(entry, self._boot_id)
-        return _FILTER_MATCH[self._state("filter")](index, entry, self._flagged)
+            boot_id = self._boot_id
+            return lambda _index, entry: preset.matches(entry, boot_id)
+        match, flagged = _FILTER_MATCH[self._state("filter")], self._flagged
+        return lambda index, entry: match(index, entry, flagged)
 
     def _analyse(self) -> None:
         query = self._query
@@ -701,22 +711,31 @@ class JournalView(Gtk.Box):
             self._counts_ready = False
             self._needs_render = True
 
-    def _update_counts(self) -> None:
-        if not self._counts_ready:
-            flagged = self._flagged
-            self._filter_counts = {
-                value: sum(1 for i, e in enumerate(self._ranged) if match(i, e, flagged))
-                for value, match in _FILTER_MATCH.items()
-            }
+    def _count(self, entries: list[LogEntry]) -> dict[str, int]:
+        """How many of ``entries`` each sidebar row finds, but for Needs attention."""
+        counts = dict.fromkeys(self._filter_rows, 0)
+        counts["all"] = len(entries)
+        boot_id = self._boot_id
+        for entry in entries:
+            if entry.priority <= 3:
+                counts["errors"] += 1
+            elif entry.priority == 4:
+                counts["warnings"] += 1
+            for p in PRESETS:
+                if p.matches(entry, boot_id):
+                    counts[PRESET_ROW + p.id] += 1
+        return counts
+
+    def _update_counts(self, new: int = 0) -> None:
+        """Count what each sidebar row finds; with ``new``, add the first ``new`` entries in range to the last count."""
+        if not self._counts_ready or new:
+            if self._counts_ready:
+                counts = self._count(self._ranged[:new])
+                self._filter_counts = {k: v + counts.get(k, 0) for k, v in self._filter_counts.items()}
+            else:
+                self._filter_counts = self._count(self._ranged)
             # Problems, as on the cards and the bell, not their entries.
             self._filter_counts["problems"] = len(self.issues)
-            preset_counts = dict.fromkeys((p.id for p in PRESETS), 0)
-            for entry in self._ranged:
-                for p in PRESETS:
-                    if p.matches(entry, self._boot_id):
-                        preset_counts[p.id] += 1
-            for p in PRESETS:
-                self._filter_counts[PRESET_ROW + p.id] = preset_counts[p.id]
             self._counts_ready = True
 
         for value, row in self._filter_rows.items():
@@ -769,6 +788,7 @@ class JournalView(Gtk.Box):
             if not cursor:  # the journal was empty
                 return manager.journal_cursor(privileged=elevated), None
             new = manager.journal_after(cursor, boot=boot, kernel=kernel, lines=FOLLOW_LINES, privileged=elevated)
+            warm(new.entries)
             return cursor, new
 
         def done(result):
@@ -779,8 +799,8 @@ class JournalView(Gtk.Box):
             if new is None or not new.entries:
                 return
             self._cursor = new.entries[0].cursor or cursor
-            # More are waiting, or the list has grown well past a load: load the range again.
-            if len(new.entries) >= FOLLOW_LINES or len(self._result.entries) + len(new.entries) > 2 * self._limit:
+            # More are waiting, or following has added as many as a load: load the range again.
+            if len(new.entries) >= FOLLOW_LINES or self._added + len(new.entries) > self._limit:
                 self.reload()
             else:
                 self._add_new(new.entries)
@@ -798,35 +818,49 @@ class JournalView(Gtk.Box):
     def _add_new(self, entries: list[LogEntry]) -> None:
         """Put ``entries`` (newest first), logged after all the others, on top of the page."""
         self._result = LogResult(entries + self._result.entries, self._result.warning)
+        self._added += len(entries)
+        counted = self._counts_ready
         self._analyse()
+        self._counts_ready = counted  # the counts so far still hold; the new entries are added to them
         added = sum(1 for e in entries if matches_query(e, self._query))
+        self._update_counts(added)
         flt, timeline = self._state("filter"), self._timeline
         first = timeline.get_row_at_index(0) if timeline is not None else None
         top_boot = getattr(first, "boot_id", "")
+        cards_change = flt != "all" and any(i in self._flagged for i in range(added))
         if added and (
-            (flt != "all" and any(i in self._flagged for i in range(added)))  # the problem cards change
+            (cards_change and timeline is None)  # only the problems are shown: show them again
             or (timeline is None and flt != "problems")  # the timeline said there are no entries
             or (timeline is not None and any(e.boot_id != top_boot for e in entries))  # a new boot
         ):
             self._refresh()
             return
 
-        self._update_counts()
         self._needs_render = False
         self.emit("changed")
         if timeline is None:
             return
+        grown = 0  # how much taller the page above the entries in view has become
+        if added and cards_change and self._cards is not None:
+            # The problems change, but the timeline under them only gains rows: rebuild just the problems.
+            old = self._cards
+            self._cards = self._build_cards(flt)
+            self._simple.insert_child_after(self._cards, old)
+            width = self._simple.get_width()
+            grown = self._cards.measure(Gtk.Orientation.VERTICAL, width)[1] - old.get_height()
+            self._simple.remove(old)
         rows = []
+        shows = self._shows()
         for index, entry in enumerate(self._ranged[:added]):
-            if self._shows(index, entry):
+            if shows(index, entry):
                 row = EntryRow(entry, self._flagged.get(index))
                 timeline.insert(row, len(rows) + (1 if top_boot else 0))
                 rows.append(row)
         adjustment = self._simple_scroll.get_vadjustment()
-        if not rows or adjustment.get_value() <= 0:
+        if not (rows or grown) or adjustment.get_value() <= 0:
             return  # at the top, the new entries show there
         # Scrolled down: keep what is in view where it is.
-        height = sum(r.measure(Gtk.Orientation.VERTICAL, timeline.get_width())[1] for r in rows)
+        height = grown + sum(r.measure(Gtk.Orientation.VERTICAL, timeline.get_width())[1] for r in rows)
         adjustment.configure(
             adjustment.get_value() + height,
             adjustment.get_lower(),
@@ -894,52 +928,29 @@ class JournalView(Gtk.Box):
         self._render_gen += 1
         gen = self._render_gen
         widgets.clear(self._simple)
-        self._timeline = None
+        self._timeline = self._problems = self._cards = None
         # Needs attention lists the problems, All entries the timeline; Errors and Warnings both, of their level.
         show_cards, show_timeline = flt != "all", flt != "problems"
         if not show_timeline:
             shown = []
-        severity, none_found = CARD_FILTERS.get(flt, (None, _("No problems found in this range")))
-        issues = [i for i in self.issues if severity in (None, i.severity)] if show_cards else []
         selected = self.selected
-        # The same problem after a refetch is a new object with the same id.
-        if isinstance(selected, Issue):
-            selected = next((i for i in issues if i.id == selected.id), None)
-            self._select(selected)
-        elif selected is not None and not any(e is selected for _i, e in shown[: self._shown]):
+        # A problem stays selected if it is still listed (see _build_cards); an entry, if it is in view.
+        if isinstance(selected, Issue) and not show_cards:
             selected = None
             self._select(None)
-        problems = timeline_list = None
-        if issues:
-            n = len(issues)
-            section = widgets.Section(
-                ngettext("{n} problem needs your attention", "{n} problems need your attention", n).format(n=n),
-                _("Found by scanning the journal for errors and repeated warnings"),
-                title_css="error",
-            )
-            problems = section.list
-            for issue in issues:
-                row = IssueRow(issue)
-                problems.append(row)
-                if issue is selected:
-                    problems.select_row(row)
-            self._simple.append(section.box)
-        elif show_cards:
-            ok = Gtk.Box(spacing=12, css_classes=["ok-banner"])
-            ok.append(widgets.dot("running"))
-            ok.append(widgets.label(none_found, "success", "unit-title"))
-            self._simple.append(ok)
+        elif selected is not None and not isinstance(selected, Issue):
+            if not any(e is selected for _i, e in shown[: self._shown]):
+                selected = None
+                self._select(None)
+        if show_cards:
+            self._cards = self._build_cards(flt)
+            self._simple.append(self._cards)
 
         timeline = None
         if show_timeline:
             timeline = widgets.Section(preset_title or _pick(FILTERS, flt)[3], _("Newest first"))
-            timeline_list = timeline.list
+            self._wire(timeline.list)
             self._simple.append(timeline.box)
-        for listbox, other in ((problems, timeline_list), (timeline_list, problems)):
-            if listbox is not None:
-                listbox.set_selection_mode(Gtk.SelectionMode.SINGLE)
-                listbox.connect("row-selected", self._on_row_selected, other)
-                listbox.connect("row-activated", self._on_row_activated)
         self.stack.set_visible_child_name("simple")
         if self._jump_to_timeline:
             self._jump_to_timeline = False
@@ -1005,6 +1016,43 @@ class JournalView(Gtk.Box):
             GLib.idle_add(add_chunk)
 
         GLib.idle_add(add_chunk)
+
+    def _wire(self, listbox: Gtk.ListBox) -> None:
+        listbox.set_selection_mode(Gtk.SelectionMode.SINGLE)
+        listbox.connect("row-selected", self._on_row_selected)
+        listbox.connect("row-activated", self._on_row_activated)
+
+    def _build_cards(self, flt: str) -> Gtk.Widget:
+        """The problems that ``flt`` lists, or that there are none; sets ``_problems``.
+
+        A selected problem stays selected: after a new scan it is a new object with the same id.
+        """
+        severity, none_found = CARD_FILTERS.get(flt, (None, _("No problems found in this range")))
+        issues = [i for i in self.issues if severity in (None, i.severity)]
+        selected = self.selected
+        if isinstance(selected, Issue):
+            selected = next((i for i in issues if i.id == selected.id), None)
+            self._select(selected)
+        self._problems = None
+        if not issues:
+            ok = Gtk.Box(spacing=12, css_classes=["ok-banner"])
+            ok.append(widgets.dot("running"))
+            ok.append(widgets.label(none_found, "success", "unit-title"))
+            return ok
+        n = len(issues)
+        section = widgets.Section(
+            ngettext("{n} problem needs your attention", "{n} problems need your attention", n).format(n=n),
+            _("Found by scanning the journal for errors and repeated warnings"),
+            title_css="error",
+        )
+        self._problems = section.list
+        self._wire(section.list)
+        for issue in issues:
+            row = IssueRow(issue)
+            section.list.append(row)
+            if issue is selected:
+                section.list.select_row(row)
+        return section.box
 
     def _scroll_to(self, widget: Gtk.Widget, gen: int) -> None:
         """Scroll the timeline's heading to the top, without first painting the top of the page.
