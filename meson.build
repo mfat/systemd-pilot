@@ -1,6 +1,6 @@
 project(
   'systemd-pilot',
-  version: '4.2.2',
+  version: '4.2.3',
   meson_version: '>= 1.0.0',
   license: 'GPL-3.0-or-later',
   default_options: ['warning_level=2'],

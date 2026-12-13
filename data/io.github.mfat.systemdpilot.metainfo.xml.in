@@ -54,7 +54,7 @@
   </screenshots>
 
   <releases>
-    <release version="4.2.2" date="2026-12-13">
+    <release version="4.2.3" date="2026-12-13">
       <description>
         <p>The journal stays responsive while it shows new entries live, and selecting an entry shows its details at once.</p>
       </description>
