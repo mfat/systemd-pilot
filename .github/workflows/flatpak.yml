@@ -26,6 +26,13 @@ jobs:
       options: --privileged
     steps:
       - uses: actions/checkout@v5
+      # The image's runtimes sit in a lower image layer, where updating them fails with
+      # "Invalid cross-device link" on the x86_64 runner. A copy puts them in the writable layer.
+      - name: Move Flatpak's installation to the writable layer
+        run: |
+          mv /var/lib/flatpak /var/lib/flatpak.image
+          cp -a /var/lib/flatpak.image /var/lib/flatpak
+          rm -rf /var/lib/flatpak.image
       - uses: flatpak/flatpak-github-actions/flatpak-builder@v6
         with:
           bundle: systemd-pilot-${{ matrix.arch }}.flatpak
