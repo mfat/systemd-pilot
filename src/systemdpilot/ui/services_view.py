@@ -157,7 +157,7 @@ class ServiceRow(Gtk.Box):
         self._changed_handler = 0
         self._edges: list[str] = []  # "first" and "last" of the list
         # As in a boxed list: its rows add 2px around their content.
-        box = Gtk.Box(spacing=14, margin_top=14, margin_bottom=14, margin_start=18, margin_end=18, hexpand=True)
+        box = Gtk.Box(spacing=14, margin_top=9, margin_bottom=9, margin_start=18, margin_end=18, hexpand=True)
         self._dot = widgets.dot("dead")
         box.append(self._dot)
 
@@ -174,7 +174,6 @@ class ServiceRow(Gtk.Box):
 
         self._state = widgets.label("", "state-word", xalign=1, valign=Gtk.Align.CENTER, width_request=110)
         box.append(self._state)
-        box.append(Gtk.Image(icon_name="systemdpilot-go-next-symbolic", css_classes=["dim-label"]))
         self.append(box)
 
     @property
@@ -202,7 +201,9 @@ class ServiceRow(Gtk.Box):
         self.refresh_labels()
         self._state.set_label(words.state_word(unit))
         self._state.set_tooltip_text(words.state_caption(unit) or None)
-        self._state.set_css_classes(["state-word", words.state_css(unit)])
+        # Only a state that needs attention is in color; the dot already says the rest.
+        css = words.state_css(unit)
+        self._state.set_css_classes(["state-word", css if css in ("error", "warning") else "quiet"])
         self.sync_classes()
 
     def refresh_labels(self) -> None:
