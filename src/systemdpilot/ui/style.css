@@ -85,6 +85,7 @@ textview.output {
 /* Service rows. */
 .unit-title { font-weight: 600; }
 .state-word { font-size: 13px; font-weight: 600; }
+.state-word.quiet { font-weight: normal; color: alpha(currentColor, 0.55); }
 /* The simple list draws each group of rows as a boxed-list card. */
 listview.services-list { background: none; padding-bottom: 24px; }
 listview.services-list > row,
